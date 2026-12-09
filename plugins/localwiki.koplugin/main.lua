@@ -3198,6 +3198,9 @@ function LocalWiki:_applySettings(sz, face, spc, margin)
     G_reader_settings:saveSetting(SETTING_FACE,    self.font_face)
     G_reader_settings:saveSetting(SETTING_SPACING, self.line_spacing)
     G_reader_settings:saveSetting(SETTING_MARGIN,  self.margin_em)
+    if not self.current_html and self.current_viewer and self.current_viewer.html then
+        self.current_html = self.current_viewer.html
+    end
     self:_showViewer()
 end
 
