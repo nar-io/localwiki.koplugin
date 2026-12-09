@@ -31,6 +31,8 @@ local Device = require("device")
 local logger = require("logger")
 local _ = require("gettext")
 local ok_dict, DictQuickLookup = pcall(require, "ui/widget/dictquicklookup")
+local ok_confirm, ConfirmBox = pcall(require, "ui/widget/confirmbox")
+local ok_net, NetworkMgr = pcall(require, "ui/network/manager")
 
 local Library = require("library")
 local TitleIndex = require("titleindex")
@@ -46,6 +48,7 @@ local SETTING_SPACING     = "localwiki_line_spacing"
 local SETTING_MARGIN      = "localwiki_margin_em"
 local SETTING_DISABLED_ZIMS = "localwiki_disabled_zims"
 local SETTING_IMAGE_LIMIT = "localwiki_image_limit"
+local SETTING_ONLINE_FALLBACK = "localwiki_online_fallback"
 local LEGACY_PATH_SETTING = "wikipediazim_path"   -- old single-file setting
 
 local DEFAULT_FOLDER = "/mnt/us/wikipedia"
@@ -279,6 +282,17 @@ function LocalWiki:patchDictQuickLookup()
                     end
                 end
             end
+            if dql_self.is_offline_wiki and dql_self._localwiki_online_cb then
+                table.insert(buttons, math.max(1, #buttons), {
+                    {
+                        id = "wikipedia_online",
+                        text = _("Online Wikipedia"),
+                        callback = function()
+                            dql_self._localwiki_online_cb(dql_self)
+                        end,
+                    },
+                })
+            end
         end
 
         return buttons
@@ -367,6 +381,7 @@ function LocalWiki:hookWikipediaModule()
     if self._wikipedia_hooked then return end
     self._wikipedia_hooked = true
     local orig_onLookupWikipedia = self.ui.wikipedia.onLookupWikipedia
+    self._orig_onLookupWikipedia = orig_onLookupWikipedia
     self.ui.wikipedia.onLookupWikipedia = function(wiki_self, word, is_sane, boxes, page, lang, dict_close_callback)
         if (G_reader_settings:isTrue("localwiki_prefer_offline") or page) and self:_ensureScanned() then
             if page then
@@ -407,6 +422,53 @@ function LocalWiki:onDispatcherRegisterActions()
             general = true,
         })
     end
+end
+
+function LocalWiki:canUseOnlineWikipedia()
+    return self.ui ~= nil
+        and self.ui.wikipedia ~= nil
+        and (type(self._orig_onLookupWikipedia) == "function"
+            or type(self.ui.wikipedia.onLookupWikipedia) == "function")
+end
+
+function LocalWiki:lookupOnlineWikipedia(word, boxes, dict_close_callback)
+    if not word or word == "" or not self:canUseOnlineWikipedia() then return end
+    local wiki_mod = self.ui.wikipedia
+    local lookup_fn = self._orig_onLookupWikipedia or wiki_mod.onLookupWikipedia
+    local function do_lookup()
+        lookup_fn(wiki_mod, word, true, boxes, false, nil, dict_close_callback)
+    end
+    if ok_net and NetworkMgr and type(NetworkMgr.runWhenOnline) == "function" then
+        NetworkMgr:runWhenOnline(do_lookup)
+    else
+        do_lookup()
+    end
+end
+
+function LocalWiki:promptOnlineWikipedia(word, boxes, dict_close_callback, on_cancel)
+    if not ok_confirm or not ConfirmBox or not self:canUseOnlineWikipedia() then
+        if on_cancel then on_cancel() end
+        return
+    end
+    local is_online = ok_net and NetworkMgr
+        and type(NetworkMgr.isOnline) == "function"
+        and NetworkMgr:isOnline()
+    local text, ok_text
+    if is_online then
+        text = string.format(_("“%s” was not found in offline Wikipedia.\n\nSearch online Wikipedia?"), word)
+        ok_text = _("Search online")
+    else
+        text = string.format(_("“%s” was not found in offline Wikipedia.\n\nTurn on Wi-Fi and search online Wikipedia?"), word)
+        ok_text = _("Turn on Wi-Fi")
+    end
+    UIManager:show(ConfirmBox:new{
+        text = text,
+        ok_text = ok_text,
+        ok_callback = function()
+            self:lookupOnlineWikipedia(word, boxes, dict_close_callback)
+        end,
+        cancel_callback = on_cancel,
+    })
 end
 
 function LocalWiki:onSearchOfflineWikipedia(text)
@@ -761,6 +823,15 @@ function LocalWiki:_buildSubMenu()
             end,
             callback = function()
                 G_reader_settings:flipNilOrFalse("localwiki_prefer_offline")
+            end,
+        },
+        {
+            text = _("Ask to search online Wikipedia when missing"),
+            checked_func = function()
+                return G_reader_settings:isTrue(SETTING_ONLINE_FALLBACK)
+            end,
+            callback = function()
+                G_reader_settings:flipNilOrFalse(SETTING_ONLINE_FALLBACK)
             end,
         },
         {
@@ -1786,18 +1857,25 @@ function LocalWiki:runSearch(query, boxes, dict_close_callback)
         results[i] = nil
     end
 
-    -- 4. If no results found, show empty result in lookup window
+    -- 4. If no results found, optionally prompt for online Wikipedia or show empty result in lookup window
     if #results == 0 then
-        local dummy_results = {
-            {
-                dict = _("Wikipedia (offline)"),
-                word = query,
-                definition = string.format(_("No offline Wikipedia articles found for “%s”."), query),
-                is_html = false,
-                is_wiki = true,
+        local function show_not_found()
+            local dummy_results = {
+                {
+                    dict = _("Wikipedia (offline)"),
+                    word = query,
+                    definition = string.format(_("No offline Wikipedia articles found for “%s”."), query),
+                    is_html = false,
+                    is_wiki = true,
+                }
             }
-        }
-        self:showInLookupWindow(dummy_results, query, boxes, dict_close_callback)
+            self:showInLookupWindow(dummy_results, query, boxes, dict_close_callback)
+        end
+        if G_reader_settings:isTrue(SETTING_ONLINE_FALLBACK) and self:canUseOnlineWikipedia() then
+            self:promptOnlineWikipedia(query, boxes, dict_close_callback, show_not_found)
+        else
+            show_not_found()
+        end
         return
     end
 
@@ -2964,6 +3042,13 @@ function LocalWiki:showInLookupWindow(results, query, boxes, dict_close_callback
             self:onHtmlDictionaryLinkTapped(dictionary, link)
         end,
         dict_close_callback = dict_close_callback,
+        _localwiki_online_cb = self:canUseOnlineWikipedia() and function(dql_self)
+            local target_word = dql_self.word or query
+            local target_boxes = dql_self.word_boxes or boxes
+            local target_close_cb = dql_self.dict_close_callback
+            dql_self:onClose(true)
+            self:lookupOnlineWikipedia(target_word, target_boxes, target_close_cb)
+        end or nil,
     }
 
     -- Tapping the "Full article" button opens the complete article in Viewer
