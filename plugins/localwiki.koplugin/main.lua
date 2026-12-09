@@ -2839,6 +2839,40 @@ local DEFAULT_WIKI_CSS = [[
     }
 ]]
 
+local function zimDisplayName(base)
+    if not base or base == "" then return "" end
+    local stem = base:gsub("%.[Zz][Ii][Mm]$", "")
+    local parts = {}
+    for tok in stem:gmatch("[^_%-]+") do
+        parts[#parts + 1] = tok
+    end
+    local drop_tail = { maxi = true, mini = true, nopic = true, novid = true, simple = true }
+    while #parts > 1 do
+        local last = parts[#parts]:lower()
+        if last:match("^%d%d%d%d$") or last:match("^%d%d$") or drop_tail[last] then
+            table.remove(parts)
+        else
+            break
+        end
+    end
+    if #parts > 1 and parts[1]:lower() == "wikipedia" then
+        table.remove(parts, 1)
+        if #parts > 1 and parts[1]:lower():match("^[a-z][a-z][a-z]?$") then
+            table.remove(parts, 1)
+        end
+    end
+    if #parts > 1 and parts[#parts]:lower() == "all" then
+        table.remove(parts)
+    end
+    for i, p in ipairs(parts) do
+        parts[i] = p:sub(1, 1):upper() .. p:sub(2)
+    end
+    local label = table.concat(parts, " ")
+    if label == "" then label = stem end
+    if #label > 18 then label = label:sub(1, 17) .. "…" end
+    return label
+end
+
 function LocalWiki:showInLookupWindow(results, query, boxes, dict_close_callback)
     if not ok_dict or not DictQuickLookup then
         self:showResultsMenu(results, query)
@@ -2860,8 +2894,8 @@ function LocalWiki:showInLookupWindow(results, query, boxes, dict_close_callback
 
             local dict_name = _("Wikipedia (offline)")
             if multi then
-                local short = (base or ""):match("^([^_%.]+)") or base or ""
-                dict_name = string.format(_("Wikipedia (%s)"), short:sub(1, 10))
+                local label = zimDisplayName(base)
+                dict_name = string.format(_("Wikipedia (%s)"), label ~= "" and label or (base or ""))
             end
 
             local item = {
