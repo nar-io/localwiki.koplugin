@@ -2839,6 +2839,40 @@ local DEFAULT_WIKI_CSS = [[
     }
 ]]
 
+local function zimDisplayName(base)
+    if not base or base == "" then return "" end
+    local stem = base:gsub("%.[Zz][Ii][Mm]$", "")
+    local parts = {}
+    for tok in stem:gmatch("[^_%-]+") do
+        parts[#parts + 1] = tok
+    end
+    local drop_tail = { maxi = true, mini = true, nopic = true, novid = true, simple = true }
+    while #parts > 1 do
+        local last = parts[#parts]:lower()
+        if last:match("^%d%d%d%d$") or last:match("^%d%d$") or drop_tail[last] then
+            table.remove(parts)
+        else
+            break
+        end
+    end
+    if #parts > 1 and parts[1]:lower() == "wikipedia" then
+        table.remove(parts, 1)
+        if #parts > 1 and parts[1]:lower():match("^[a-z][a-z][a-z]?$") then
+            table.remove(parts, 1)
+        end
+    end
+    if #parts > 1 and parts[#parts]:lower() == "all" then
+        table.remove(parts)
+    end
+    for i, p in ipairs(parts) do
+        parts[i] = p:sub(1, 1):upper() .. p:sub(2)
+    end
+    local label = table.concat(parts, " ")
+    if label == "" then label = stem end
+    if #label > 18 then label = label:sub(1, 17) .. "…" end
+    return label
+end
+
 function LocalWiki:showInLookupWindow(results, query, boxes, dict_close_callback)
     if not ok_dict or not DictQuickLookup then
         self:showResultsMenu(results, query)
@@ -2859,14 +2893,20 @@ function LocalWiki:showInLookupWindow(results, query, boxes, dict_close_callback
             title = decode_html_entities(title:gsub("_", " "))
 
             local dict_name = _("Wikipedia (offline)")
+            local zim_label = nil
             if multi then
-                local short = (base or ""):match("^([^_%.]+)") or base or ""
-                dict_name = string.format(_("Wikipedia (%s)"), short:sub(1, 10))
+                local label = zimDisplayName(base)
+                zim_label = label ~= "" and label or (base or "")
+                dict_name = string.format(_("Wikipedia (%s)"), zim_label)
             end
 
             local item = {
                 dict = dict_name,
                 word = title,
+                _raw_word = title,
+                _raw_dict = dict_name,
+                _zim_label = zim_label,
+                _zim_base = (base or ""):gsub("%.[Zz][Ii][Mm]$", ""):gsub("_+", " "),
                 is_html = false,
                 is_wiki = true,
                 is_wiki_fullpage = false,
@@ -2978,6 +3018,39 @@ function LocalWiki:showInLookupWindow(results, query, boxes, dict_close_callback
         if word and word ~= "" then
             lookup_self:onClose(true)
             self:searchFromSelection(word, lookup_self.word_boxes)
+        end
+    end
+
+    if multi and type(lookup_window.showWikiResultsMenu) == "function" then
+        local orig_showWikiResultsMenu = lookup_window.showWikiResultsMenu
+        lookup_window.showWikiResultsMenu = function(lookup_self)
+            if type(lookup_self.onShowResultsMenu) == "function" then
+                for _i, r in ipairs(lookup_self.results or {}) do
+                    if r._zim_base and r._zim_base ~= "" then
+                        r.dict = r._zim_base
+                    end
+                end
+                local ok, err = pcall(lookup_self.onShowResultsMenu, lookup_self)
+                for _i, r in ipairs(lookup_self.results or {}) do
+                    if r._raw_dict then
+                        r.dict = r._raw_dict
+                    end
+                end
+                if not ok then error(err) end
+                return
+            end
+            for _i, r in ipairs(lookup_self.results or {}) do
+                if r._raw_word and r._zim_label and r._zim_label ~= "" then
+                    r.word = string.format("%s (%s)", r._raw_word, r._zim_label)
+                end
+            end
+            local ok, err = pcall(orig_showWikiResultsMenu, lookup_self)
+            for _i, r in ipairs(lookup_self.results or {}) do
+                if r._raw_word then
+                    r.word = r._raw_word
+                end
+            end
+            if not ok then error(err) end
         end
     end
 
